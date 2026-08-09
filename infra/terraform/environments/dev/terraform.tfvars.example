@@ -1,0 +1,6 @@
+project_name       = "idb-prime"
+environment        = "dev"
+aws_region         = "eu-central-1"
+vpc_cidr           = "10.42.0.0/16"
+public_subnet_cidrs = ["10.42.10.0/24", "10.42.20.0/24"]
+log_retention_days = 14
