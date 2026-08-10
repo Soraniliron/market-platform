@@ -1,6 +1,7 @@
 from __future__ import annotations
 
-from datetime import date
+from datetime import date, datetime
+from zoneinfo import ZoneInfo
 
 import pytest
 
@@ -11,6 +12,30 @@ from scanner.context import (
 )
 from scanner.models import ScanStatus
 from scanner.scanner_engine import MarketScanner
+
+
+NEW_YORK = ZoneInfo(
+    "America/New_York"
+)
+
+
+def timestamp_ms(
+    hour: int = 10,
+    minute: int = 0,
+) -> int:
+    value = datetime(
+        2026,
+        7,
+        30,
+        hour,
+        minute,
+        tzinfo=NEW_YORK,
+    )
+
+    return int(
+        value.timestamp()
+        * 1000
+    )
 
 
 class FakeProvider:
@@ -36,6 +61,7 @@ class FakeProvider:
     def get_previous_close(
         self,
         ticker: str,
+        trading_date: date | None = None,
     ) -> list[dict]:
         return self.previous_close_by_ticker[
             ticker
@@ -83,6 +109,7 @@ def test_scan_ticker_returns_strong_result() -> None:
                     "l": 101.0,
                     "v": 500_000,
                     "vw": 102.0,
+                    "t": timestamp_ms(),
                 }
             ]
         },
@@ -113,6 +140,7 @@ def test_scan_ticker_returns_strong_result() -> None:
     assert result.score == 86.0
     assert result.change_percent == 3.0
     assert result.above_vwap is True
+    assert result.vwap == 102.0
     assert "gap:" in result.reason
     assert "volume:" in result.reason
     assert "index:" in result.reason
@@ -131,6 +159,7 @@ def test_scan_ticker_returns_weak_result() -> None:
                     "l": 96.0,
                     "v": 200_000,
                     "vw": 98.0,
+                    "t": timestamp_ms(),
                 }
             ]
         },
@@ -160,6 +189,7 @@ def test_scan_ticker_returns_weak_result() -> None:
     assert result.score == 16.0
     assert result.change_percent == -3.0
     assert result.above_vwap is False
+    assert result.vwap == 98.0
 
 
 def test_scan_home_list_sorts_by_score_descending() -> None:
@@ -173,6 +203,7 @@ def test_scan_home_list_sorts_by_score_descending() -> None:
                     "l": 101.0,
                     "v": 500_000,
                     "vw": 102.0,
+                    "t": timestamp_ms(),
                 }
             ],
             "MSFT": [
@@ -183,6 +214,7 @@ def test_scan_home_list_sorts_by_score_descending() -> None:
                     "l": 99.5,
                     "v": 250_000,
                     "vw": 100.0,
+                    "t": timestamp_ms(),
                 }
             ],
         },
@@ -265,10 +297,12 @@ def test_scan_home_list_rejects_invalid_market_data() -> None:
     )
 
     assert len(results) == 1
+
     assert (
         results[0].status
         == ScanStatus.REJECTED
     )
+
     assert results[0].score == 0.0
 
 
@@ -311,6 +345,7 @@ def test_build_snapshot_supports_expected_timeframes(
         snapshot.timeframe_minutes
         == expected_timeframe
     )
+
     assert snapshot.open_price == 100.25
 
 
@@ -325,6 +360,7 @@ def test_scan_ticker_without_volume_context() -> None:
                     "l": 100.5,
                     "v": 200_000,
                     "vw": 101.0,
+                    "t": timestamp_ms(),
                 }
             ]
         },
@@ -351,8 +387,83 @@ def test_scan_ticker_without_volume_context() -> None:
 
     assert result.score == 64.0
     assert result.status == ScanStatus.NEUTRAL
+
     assert (
         "Volume context unavailable"
         in result.reason
     )
+
+
+def test_scan_ticker_uses_session_vwap() -> None:
+    provider = FakeProvider(
+        bars_by_ticker={
+            "AAPL": [
+                {
+                    "o": 100.0,
+                    "c": 100.5,
+                    "h": 101.0,
+                    "l": 99.5,
+                    "v": 100.0,
+                    "vw": 100.0,
+                    "t": timestamp_ms(
+                        10,
+                        0,
+                    ),
+                },
+                {
+                    "o": 109.0,
+                    "c": 109.0,
+                    "h": 110.0,
+                    "l": 108.0,
+                    "v": 300.0,
+                    "vw": 110.0,
+                    "t": timestamp_ms(
+                        10,
+                        1,
+                    ),
+                },
+            ]
+        },
+        previous_close_by_ticker={
+            "AAPL": [
+                {
+                    "c": 100.0,
+                }
+            ]
+        },
+    )
+
+    scanner = MarketScanner(
+        provider=provider,
+        home_list=["AAPL"],
+    )
+
+    result = scanner.scan_ticker(
+        ticker="AAPL",
+        timeframe_minutes=1,
+        start_date=date(2026, 7, 30),
+        end_date=date(2026, 7, 30),
+    )
+
+    expected_session_vwap = (
+        (
+            100.0
+            * 100.0
+        )
+        + (
+            110.0
+            * 300.0
+        )
+    ) / 400.0
+
+    assert result.vwap == pytest.approx(
+        expected_session_vwap
+    )
+
+    assert result.vwap == pytest.approx(
+        107.5
+    )
+
+    assert result.vwap != 110.0
+    assert result.above_vwap is True
     

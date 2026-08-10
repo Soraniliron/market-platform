@@ -22,6 +22,9 @@ from scanner.models import (
     ScanResult,
     ScanStatus,
 )
+from scanner.session_vwap import (
+    calculate_active_session_vwap,
+)
 
 
 class MarketScanner:
@@ -31,9 +34,14 @@ class MarketScanner:
         home_list: Iterable[str] | None = None,
         engines: list[BaseEngine] | None = None,
     ) -> None:
-        self.provider = provider or MarketProvider()
+        self.provider = (
+            provider
+            or MarketProvider()
+        )
+
         self.home_list = list(
-            home_list or HOME_LIST
+            home_list
+            or HOME_LIST
         )
 
         self.engines = (
@@ -65,9 +73,35 @@ class MarketScanner:
             end_date=end_date,
         )
 
-        previous_close_data = (
-            self.provider.get_previous_close(
-                ticker=ticker,
+        trading_date = (
+            self._extract_date(
+                start_date
+            )
+        )
+
+        today = date.today()
+
+        if trading_date == today:
+            previous_close_data = (
+                self.provider
+                .get_previous_close(
+                    ticker=ticker,
+                )
+            )
+        else:
+            previous_close_data = (
+                self.provider
+                .get_previous_close(
+                    ticker=ticker,
+                    trading_date=(
+                        trading_date
+                    ),
+                )
+            )
+
+        active_session_vwap = (
+            calculate_active_session_vwap(
+                bars
             )
         )
 
@@ -79,6 +113,9 @@ class MarketScanner:
             bars=bars,
             previous_close_data=(
                 previous_close_data
+            ),
+            session_vwap=(
+                active_session_vwap
             ),
         )
 
@@ -102,7 +139,8 @@ class MarketScanner:
         normalized_contexts = {
             ticker.upper(): context
             for ticker, context in (
-                contexts or {}
+                contexts
+                or {}
             ).items()
         }
 
@@ -125,6 +163,7 @@ class MarketScanner:
                         )
                     ),
                 )
+
             except (
                 ValueError,
                 RuntimeError,
@@ -148,13 +187,29 @@ class MarketScanner:
                     ),
                 )
 
-            results.append(result)
+            results.append(
+                result
+            )
 
         return sorted(
             results,
-            key=lambda item: item.score,
+            key=lambda item: (
+                item.score
+            ),
             reverse=True,
         )
+
+    @staticmethod
+    def _extract_date(
+        value: date | datetime,
+    ) -> date:
+        if isinstance(
+            value,
+            datetime,
+        ):
+            return value.date()
+
+        return value
 
     @staticmethod
     def _build_snapshot(
@@ -162,6 +217,7 @@ class MarketScanner:
         timeframe_minutes: int,
         bars: list[dict],
         previous_close_data: list[dict],
+        session_vwap: float | None = None,
     ) -> MarketSnapshot:
         if not bars:
             raise ValueError(
@@ -258,15 +314,28 @@ class MarketScanner:
             / previous_close
         ) * 100
 
-        raw_vwap = (
-            latest_bar.get("vw")
-        )
+        if session_vwap is not None:
+            vwap = float(
+                session_vwap
+            )
+        else:
+            raw_vwap = (
+                latest_bar.get("vw")
+            )
 
-        vwap = (
-            float(raw_vwap)
-            if raw_vwap is not None
-            else None
-        )
+            vwap = (
+                float(raw_vwap)
+                if raw_vwap is not None
+                else None
+            )
+
+        if (
+            vwap is not None
+            and vwap <= 0
+        ):
+            raise ValueError(
+                f"Invalid VWAP for {ticker}"
+            )
 
         return MarketSnapshot(
             ticker=ticker.upper(),
@@ -305,7 +374,9 @@ class MarketScanner:
                 context=context,
             )
 
-            results.append(result)
+            results.append(
+                result
+            )
 
         return results
 
@@ -333,7 +404,10 @@ class MarketScanner:
 
         score = max(
             0.0,
-            min(score, 100.0),
+            min(
+                score,
+                100.0,
+            ),
         )
 
         above_vwap = (
@@ -350,14 +424,17 @@ class MarketScanner:
             status = (
                 ScanStatus.STRONG
             )
+
         elif score >= 65.0:
             status = (
                 ScanStatus.POSITIVE
             )
+
         elif score >= 40.0:
             status = (
                 ScanStatus.NEUTRAL
             )
+
         else:
             status = (
                 ScanStatus.WEAK
