@@ -336,6 +336,214 @@ def test_volume_context_uses_same_time_window() -> None:
     )
 
 
+def test_volume_context_matches_historical_timestamp_not_index() -> None:
+    provider = Mock()
+
+    current_day = date(
+        2026,
+        8,
+        7,
+    )
+
+    def get_bars_side_effect(
+        ticker,
+        timeframe_minutes,
+        start_date,
+        end_date,
+    ):
+        if start_date == current_day:
+            return [
+                build_bar(
+                    close=100.0,
+                    vwap=100.0,
+                    volume=400.0,
+                    day=7,
+                    hour=10,
+                    minute=0,
+                ),
+                build_bar(
+                    close=101.0,
+                    vwap=100.5,
+                    volume=800.0,
+                    day=7,
+                    hour=10,
+                    minute=5,
+                ),
+            ]
+
+        if start_date == date(
+            2026,
+            8,
+            6,
+        ):
+            return [
+                build_bar(
+                    close=99.0,
+                    vwap=99.0,
+                    volume=999.0,
+                    day=6,
+                    hour=9,
+                    minute=30,
+                ),
+                build_bar(
+                    close=99.5,
+                    vwap=99.5,
+                    volume=999.0,
+                    day=6,
+                    hour=9,
+                    minute=45,
+                ),
+                build_bar(
+                    close=100.0,
+                    vwap=100.0,
+                    volume=200.0,
+                    day=6,
+                    hour=10,
+                    minute=5,
+                ),
+            ]
+
+        if start_date == date(
+            2026,
+            8,
+            5,
+        ):
+            return [
+                build_bar(
+                    close=100.0,
+                    vwap=100.0,
+                    volume=300.0,
+                    day=5,
+                    hour=10,
+                    minute=5,
+                )
+            ]
+
+        return []
+
+    provider.get_bars.side_effect = (
+        get_bars_side_effect
+    )
+
+    builder = LiveMarketContextBuilder(
+        provider=provider,
+        lookback_days=2,
+    )
+
+    context = builder._build_volume_context(
+        ticker="AAPL",
+        timeframe_minutes=1,
+        trading_date=current_day,
+    )
+
+    assert context.current_volume == 800.0
+
+    assert (
+        context.average_volume_same_window
+        == 250.0
+    )
+
+
+def test_missing_historical_same_minute_counts_as_zero() -> None:
+    provider = Mock()
+
+    current_day = date(
+        2026,
+        8,
+        7,
+    )
+
+    def get_bars_side_effect(
+        ticker,
+        timeframe_minutes,
+        start_date,
+        end_date,
+    ):
+        if start_date == current_day:
+            return [
+                build_bar(
+                    close=100.0,
+                    vwap=100.0,
+                    volume=400.0,
+                    day=7,
+                    hour=10,
+                    minute=4,
+                ),
+                build_bar(
+                    close=101.0,
+                    vwap=100.5,
+                    volume=800.0,
+                    day=7,
+                    hour=10,
+                    minute=5,
+                ),
+            ]
+
+        if start_date == date(
+            2026,
+            8,
+            6,
+        ):
+            return [
+                build_bar(
+                    close=100.0,
+                    vwap=100.0,
+                    volume=150.0,
+                    day=6,
+                    hour=10,
+                    minute=4,
+                ),
+                build_bar(
+                    close=101.0,
+                    vwap=100.5,
+                    volume=200.0,
+                    day=6,
+                    hour=10,
+                    minute=5,
+                ),
+            ]
+
+        if start_date == date(
+            2026,
+            8,
+            5,
+        ):
+            return [
+                build_bar(
+                    close=100.0,
+                    vwap=100.0,
+                    volume=999.0,
+                    day=5,
+                    hour=10,
+                    minute=4,
+                )
+            ]
+
+        return []
+
+    provider.get_bars.side_effect = (
+        get_bars_side_effect
+    )
+
+    builder = LiveMarketContextBuilder(
+        provider=provider,
+        lookback_days=2,
+    )
+
+    context = builder._build_volume_context(
+        ticker="AAPL",
+        timeframe_minutes=1,
+        trading_date=current_day,
+    )
+
+    assert context.current_volume == 800.0
+
+    assert (
+        context.average_volume_same_window
+        == 100.0
+    )
+
+
 def test_volume_context_does_not_use_cumulative_volume() -> None:
     provider = Mock()
 
@@ -435,6 +643,57 @@ def test_volume_context_does_not_use_cumulative_volume() -> None:
         context.current_volume
         != 6_000.0
     )
+
+
+def test_rejects_stale_current_volume_window() -> None:
+    provider = Mock()
+
+    current_day = date(
+        2026,
+        8,
+        7,
+    )
+
+    provider.get_bars.return_value = [
+        build_bar(
+            close=100.0,
+            vwap=100.0,
+            volume=500.0,
+            day=7,
+            hour=10,
+            minute=0,
+        )
+    ]
+
+    builder = LiveMarketContextBuilder(
+        provider=provider,
+        lookback_days=2,
+    )
+
+    as_of = datetime(
+        2026,
+        8,
+        7,
+        10,
+        10,
+        tzinfo=NEW_YORK,
+    )
+
+    with pytest.raises(
+        ValueError,
+        match=(
+            "stale"
+            "|current window"
+            "|current volume"
+            "|No completed volume window activity"
+        ),
+    ):
+        builder._build_volume_context(
+            ticker="AAPL",
+            timeframe_minutes=1,
+            trading_date=current_day,
+            as_of=as_of,
+        )
 
 
 def test_index_previous_close_uses_trading_date() -> None:
