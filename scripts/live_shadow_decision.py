@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import date
+from typing import Iterable
 
 from config.home_list import HOME_LIST
 from config.settings import EMAIL_TO
@@ -12,12 +13,19 @@ from notifications.models import (
     EmailMessage,
     NotificationType,
 )
+from providers.market_provider import MarketProvider
+from scanner.historical_volume_cache import (
+    HistoricalVolumeBaselineCache,
+)
 from scanner.live_context_builder import (
     LiveMarketContextBuilder,
 )
 from scanner.scanner_engine import MarketScanner
 from scheduler.signal_guard import (
     DuplicateSignalGuard,
+)
+from scripts.live_validation import (
+    CachedMarketProvider,
 )
 from signals.signal_builder import SignalBuilder
 
@@ -63,7 +71,7 @@ def _send_shadow_email(
         f"Blocked: {snapshot.blocked_count}\n"
         f"Accounted for: "
         f"{snapshot.active_count + snapshot.blocked_count}"
-        f"/{len(HOME_LIST)}\n"
+        f"/{snapshot.active_count + snapshot.blocked_count}\n"
     )
 
     message = EmailMessage(
@@ -110,16 +118,40 @@ def _send_shadow_email(
 def run_shadow_decision(
     *,
     send_email: bool = False,
+    provider: MarketProvider | None = None,
+    volume_cache: (
+        HistoricalVolumeBaselineCache
+        | None
+    ) = None,
+    home_list: Iterable[str] | None = None,
 ) -> ShadowDecisionSnapshot | None:
     trading_date = date.today()
     timeframe_minutes = 1
 
+    tickers = list(
+        HOME_LIST
+        if home_list is None
+        else home_list
+    )
+
+    base_provider = (
+        provider
+        or MarketProvider()
+    )
+
+    request_provider = CachedMarketProvider(
+        provider=base_provider,
+    )
+
     context_builder = LiveMarketContextBuilder(
+        provider=request_provider,
         lookback_days=10,
+        volume_cache=volume_cache,
     )
 
     scanner = MarketScanner(
-        home_list=HOME_LIST,
+        provider=request_provider,
+        home_list=tickers,
     )
 
     decision_engine = DecisionEngine()
@@ -140,11 +172,11 @@ def run_shadow_decision(
         f"TRADING_DATE: {trading_date}"
     )
     print(
-        f"HOME_LIST_COUNT: {len(HOME_LIST)}"
+        f"HOME_LIST_COUNT: {len(tickers)}"
     )
     print("=" * 100)
 
-    for ticker in HOME_LIST:
+    for ticker in tickers:
         try:
             context = context_builder.build(
                 ticker=ticker,
@@ -177,7 +209,9 @@ def run_shadow_decision(
     scanner.home_list = active_tickers
 
     scan_results = scanner.scan_home_list(
-        timeframe_minutes=timeframe_minutes,
+        timeframe_minutes=(
+            timeframe_minutes
+        ),
         start_date=trading_date,
         end_date=trading_date,
         contexts=contexts,
@@ -306,7 +340,7 @@ def run_shadow_decision(
     print(
         f"ACCOUNTED_FOR: "
         f"{len(active_tickers) + len(blocked_tickers)}"
-        f"/{len(HOME_LIST)}"
+        f"/{len(tickers)}"
     )
 
     print()

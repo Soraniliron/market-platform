@@ -1,10 +1,13 @@
 from __future__ import annotations
 
 from datetime import date, datetime
-from typing import Any
+from typing import Any, Iterable
 
 from config.home_list import HOME_LIST
 from providers.market_provider import MarketProvider
+from scanner.historical_volume_cache import (
+    HistoricalVolumeBaselineCache,
+)
 from scanner.live_context_builder import (
     LiveMarketContextBuilder,
     NoCurrentWindowActivityError,
@@ -14,15 +17,21 @@ from scanner.scanner_engine import MarketScanner
 
 
 class CachedMarketProvider:
-    def __init__(self) -> None:
-        self.provider = MarketProvider()
+    def __init__(
+        self,
+        provider: MarketProvider | None = None,
+    ) -> None:
+        self.provider = (
+            provider
+            or MarketProvider()
+        )
 
         self._bars_cache: dict[
             tuple[
                 str,
                 int,
-                date | datetime,
-                date | datetime,
+                date | datetime | None,
+                date | datetime | None,
             ],
             list[dict[str, Any]],
         ] = {}
@@ -39,8 +48,8 @@ class CachedMarketProvider:
         self,
         ticker: str,
         timeframe_minutes: int,
-        start_date: date | datetime,
-        end_date: date | datetime,
+        start_date: date | datetime | None,
+        end_date: date | datetime | None,
     ) -> list[dict[str, Any]]:
         key = (
             ticker.upper(),
@@ -100,20 +109,42 @@ def safe_ratio(
     )
 
 
-def main() -> int:
+def run_live_validation(
+    *,
+    provider: MarketProvider | None = None,
+    volume_cache: (
+        HistoricalVolumeBaselineCache
+        | None
+    ) = None,
+    home_list: Iterable[str] | None = None,
+) -> int:
     trading_date = date.today()
     timeframe_minutes = 1
 
-    provider = CachedMarketProvider()
+    base_provider = (
+        provider
+        or MarketProvider()
+    )
+
+    request_provider = CachedMarketProvider(
+        provider=base_provider,
+    )
+
+    tickers = list(
+        HOME_LIST
+        if home_list is None
+        else home_list
+    )
 
     builder = LiveMarketContextBuilder(
-        provider=provider,
+        provider=request_provider,
         lookback_days=10,
+        volume_cache=volume_cache,
     )
 
     scanner = MarketScanner(
-        provider=provider,
-        home_list=HOME_LIST,
+        provider=request_provider,
+        home_list=tickers,
     )
 
     active_count = 0
@@ -139,28 +170,24 @@ def main() -> int:
         f"TIMEFRAME: {timeframe_minutes}m"
     )
     print(
-        f"HOME_LIST_COUNT: {len(HOME_LIST)}"
+        f"HOME_LIST_COUNT: {len(tickers)}"
     )
     print("=" * 120)
 
     for position, ticker in enumerate(
-        HOME_LIST,
+        tickers,
         start=1,
     ):
         try:
             context = builder.build(
                 ticker=ticker,
-                timeframe_minutes=(
-                    timeframe_minutes
-                ),
+                timeframe_minutes=timeframe_minutes,
                 trading_date=trading_date,
             )
 
             result = scanner.scan_ticker(
                 ticker=ticker,
-                timeframe_minutes=(
-                    timeframe_minutes
-                ),
+                timeframe_minutes=timeframe_minutes,
                 start_date=trading_date,
                 end_date=trading_date,
                 context=context,
@@ -205,7 +232,7 @@ def main() -> int:
 
             print(
                 f"[{position:02d}/"
-                f"{len(HOME_LIST):02d}] "
+                f"{len(tickers):02d}] "
                 f"{ticker:<6} "
                 f"ACTIVE "
                 f"price={result.price:.4f} "
@@ -218,7 +245,7 @@ def main() -> int:
                 if acceleration is not None
                 else (
                     f"[{position:02d}/"
-                    f"{len(HOME_LIST):02d}] "
+                    f"{len(tickers):02d}] "
                     f"{ticker:<6} "
                     f"ACTIVE "
                     f"price={result.price:.4f} "
@@ -249,7 +276,7 @@ def main() -> int:
 
             print(
                 f"[{position:02d}/"
-                f"{len(HOME_LIST):02d}] "
+                f"{len(tickers):02d}] "
                 f"{ticker:<6} "
                 f"NO_CURRENT_WINDOW_ACTIVITY "
                 f"signal=BLOCKED"
@@ -260,7 +287,7 @@ def main() -> int:
 
             print(
                 f"[{position:02d}/"
-                f"{len(HOME_LIST):02d}] "
+                f"{len(tickers):02d}] "
                 f"{ticker:<6} "
                 f"NO_HISTORICAL_VOLUME_BASELINE "
                 f"signal=BLOCKED"
@@ -287,7 +314,7 @@ def main() -> int:
 
             print(
                 f"[{position:02d}/"
-                f"{len(HOME_LIST):02d}] "
+                f"{len(tickers):02d}] "
                 f"{ticker:<6} "
                 f"FAILED "
                 f"{error_type}: "
@@ -321,7 +348,7 @@ def main() -> int:
     )
     print(
         f"ACCOUNTED_FOR: "
-        f"{accounted_for}/{len(HOME_LIST)}"
+        f"{accounted_for}/{len(tickers)}"
     )
 
     if failures:
@@ -342,7 +369,7 @@ def main() -> int:
 
     if (
         failed_count == 0
-        and accounted_for == len(HOME_LIST)
+        and accounted_for == len(tickers)
     ):
         print(
             "\nLIVE SYSTEM VALIDATION: PASSED"
@@ -354,6 +381,10 @@ def main() -> int:
     )
 
     return 1
+
+
+def main() -> int:
+    return run_live_validation()
 
 
 if __name__ == "__main__":

@@ -1,6 +1,11 @@
 from __future__ import annotations
 
-from datetime import date, datetime, timezone
+import time
+from datetime import (
+    date,
+    datetime,
+    timezone,
+)
 from typing import Any
 
 import requests
@@ -13,6 +18,10 @@ from config.settings import (
 )
 
 
+REQUEST_MAX_ATTEMPTS = 3
+REQUEST_RETRY_BACKOFF_SECONDS = 0.5
+
+
 class PolygonClient:
     def __init__(self) -> None:
         validate_market_data_settings()
@@ -21,29 +30,84 @@ class PolygonClient:
         self.base_url = MASSIVE_BASE_URL
 
         self.session = requests.Session()
-        self.session.params.update({"apiKey": self.api_key})
+
+        self.session.params.update(
+            {
+                "apiKey": self.api_key,
+            }
+        )
 
     def _get(
         self,
         path: str,
         params: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
-        url = f"{self.base_url}{path}"
-
-        response = self.session.get(
-            url,
-            params=params or {},
-            timeout=REQUEST_TIMEOUT_SECONDS,
+        url = (
+            f"{self.base_url}{path}"
         )
-        response.raise_for_status()
 
-        data = response.json()
-        status = data.get("status")
+        last_error: Exception | None = None
 
-        if status not in {"OK", "DELAYED"}:
-            raise RuntimeError(f"Massive API error: {data}")
+        for attempt in range(
+            1,
+            REQUEST_MAX_ATTEMPTS + 1,
+        ):
+            try:
+                response = self.session.get(
+                    url,
+                    params=params or {},
+                    timeout=(
+                        REQUEST_TIMEOUT_SECONDS
+                    ),
+                )
 
-        return data
+                response.raise_for_status()
+
+                data = response.json()
+
+                status = data.get(
+                    "status"
+                )
+
+                if status not in {
+                    "OK",
+                    "DELAYED",
+                }:
+                    raise RuntimeError(
+                        "Massive API error: "
+                        f"{data}"
+                    )
+
+                return data
+
+            except (
+                requests.ConnectionError,
+                requests.Timeout,
+            ) as error:
+                last_error = error
+
+                if (
+                    attempt
+                    >= REQUEST_MAX_ATTEMPTS
+                ):
+                    raise
+
+                delay = (
+                    REQUEST_RETRY_BACKOFF_SECONDS
+                    * (2 ** (attempt - 1))
+                )
+
+                time.sleep(
+                    delay
+                )
+
+        if last_error is not None:
+            raise last_error
+
+        raise RuntimeError(
+            "Massive API request failed "
+            "without an explicit error"
+        )
 
     def get_aggregates(
         self,
@@ -57,7 +121,9 @@ class PolygonClient:
         limit: int = 50000,
     ) -> list[dict[str, Any]]:
         if multiplier <= 0:
-            raise ValueError("multiplier must be greater than 0")
+            raise ValueError(
+                "multiplier must be greater than 0"
+            )
 
         allowed_timespans = {
             "second",
@@ -72,26 +138,50 @@ class PolygonClient:
 
         if timespan not in allowed_timespans:
             raise ValueError(
-                f"Unsupported timespan: {timespan}. "
-                f"Allowed values: {sorted(allowed_timespans)}"
+                f"Unsupported timespan: "
+                f"{timespan}. "
+                f"Allowed values: "
+                f"{sorted(allowed_timespans)}"
             )
 
-        start_value = self._format_range_value(start_date)
-        end_value = self._format_range_value(end_date)
+        start_value = (
+            self._format_range_value(
+                start_date
+            )
+        )
+
+        end_value = (
+            self._format_range_value(
+                end_date
+            )
+        )
 
         path = (
-            f"/v2/aggs/ticker/{ticker.upper()}/range/"
-            f"{multiplier}/{timespan}/{start_value}/{end_value}"
+            f"/v2/aggs/ticker/"
+            f"{ticker.upper()}/range/"
+            f"{multiplier}/"
+            f"{timespan}/"
+            f"{start_value}/"
+            f"{end_value}"
         )
 
         params = {
-            "adjusted": str(adjusted).lower(),
+            "adjusted": (
+                str(adjusted).lower()
+            ),
             "sort": sort,
             "limit": limit,
         }
 
-        data = self._get(path, params=params)
-        return data.get("results", [])
+        data = self._get(
+            path,
+            params=params,
+        )
+
+        return data.get(
+            "results",
+            [],
+        )
 
     def get_daily_history(
         self,
@@ -117,14 +207,21 @@ class PolygonClient:
         timeframe_minutes: int = 1,
         adjusted: bool = True,
     ) -> list[dict[str, Any]]:
-        if timeframe_minutes not in {1, 5, 15}:
+        if timeframe_minutes not in {
+            1,
+            5,
+            15,
+        }:
             raise ValueError(
-                "timeframe_minutes must be one of: 1, 5, 15"
+                "timeframe_minutes must be "
+                "one of: 1, 5, 15"
             )
 
         return self.get_aggregates(
             ticker=ticker,
-            multiplier=timeframe_minutes,
+            multiplier=(
+                timeframe_minutes
+            ),
             timespan="minute",
             start_date=start_date,
             end_date=end_date,
@@ -136,21 +233,46 @@ class PolygonClient:
         ticker: str,
         adjusted: bool = True,
     ) -> list[dict[str, Any]]:
-        path = f"/v2/aggs/ticker/{ticker.upper()}/prev"
+        path = (
+            f"/v2/aggs/ticker/"
+            f"{ticker.upper()}/prev"
+        )
 
         params = {
-            "adjusted": str(adjusted).lower(),
+            "adjusted": (
+                str(adjusted).lower()
+            ),
         }
 
-        data = self._get(path, params=params)
-        return data.get("results", [])
+        data = self._get(
+            path,
+            params=params,
+        )
+
+        return data.get(
+            "results",
+            [],
+        )
 
     @staticmethod
-    def _format_range_value(value: date | datetime) -> str:
-        if isinstance(value, datetime):
+    def _format_range_value(
+        value: date | datetime,
+    ) -> str:
+        if isinstance(
+            value,
+            datetime,
+        ):
             if value.tzinfo is None:
-                value = value.replace(tzinfo=timezone.utc)
+                value = value.replace(
+                    tzinfo=timezone.utc
+                )
 
-            return str(int(value.timestamp() * 1000))
+            return str(
+                int(
+                    value.timestamp()
+                    * 1000
+                )
+            )
 
         return value.isoformat()
+        

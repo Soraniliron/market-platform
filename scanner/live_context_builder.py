@@ -15,6 +15,9 @@ from scanner.context import (
     MarketContext,
     VolumeContext,
 )
+from scanner.historical_volume_cache import (
+    HistoricalVolumeBaselineCache,
+)
 from scanner.session_vwap import (
     calculate_active_session_vwap,
 )
@@ -46,6 +49,10 @@ class LiveMarketContextBuilder:
         self,
         provider: MarketProvider | None = None,
         lookback_days: int = 10,
+        volume_cache: (
+            HistoricalVolumeBaselineCache
+            | None
+        ) = None,
     ) -> None:
         if lookback_days < 1:
             raise ValueError(
@@ -58,6 +65,10 @@ class LiveMarketContextBuilder:
         )
 
         self.lookback_days = lookback_days
+
+        self.volume_cache = (
+            volume_cache
+        )
 
     def build(
         self,
@@ -197,6 +208,60 @@ class LiveMarketContextBuilder:
             )
         )
 
+        average_volume_same_window = (
+            self._average_volume_same_window(
+                ticker=ticker,
+                timeframe_minutes=(
+                    timeframe_minutes
+                ),
+                trading_date=trading_date,
+                target_timestamp=(
+                    target_timestamp
+                ),
+            )
+        )
+
+        if average_volume_same_window <= 0:
+            raise NoHistoricalVolumeBaselineError(
+                f"No positive historical volume "
+                f"baseline available for {ticker}"
+            )
+
+        return VolumeContext(
+            current_volume=current_volume,
+            average_volume_same_window=(
+                average_volume_same_window
+            ),
+            previous_window_volume=(
+                previous_window_volume
+            ),
+        )
+
+    def _average_volume_same_window(
+        self,
+        ticker: str,
+        timeframe_minutes: int,
+        trading_date: date,
+        target_timestamp: datetime,
+    ) -> float:
+        if self.volume_cache is not None:
+            local_timestamp = (
+                target_timestamp.astimezone(
+                    NEW_YORK
+                )
+            )
+
+            return (
+                self.volume_cache.average_volume(
+                    ticker=ticker,
+                    timeframe_minutes=(
+                        timeframe_minutes
+                    ),
+                    hour=local_timestamp.hour,
+                    minute=local_timestamp.minute,
+                )
+            )
+
         historical_volumes = (
             self._historical_same_window_volumes(
                 ticker=ticker,
@@ -216,24 +281,8 @@ class LiveMarketContextBuilder:
                 f"available for {ticker}"
             )
 
-        average_volume_same_window = mean(
+        return mean(
             historical_volumes
-        )
-
-        if average_volume_same_window <= 0:
-            raise NoHistoricalVolumeBaselineError(
-                f"No positive historical volume "
-                f"baseline available for {ticker}"
-            )
-
-        return VolumeContext(
-            current_volume=current_volume,
-            average_volume_same_window=(
-                average_volume_same_window
-            ),
-            previous_window_volume=(
-                previous_window_volume
-            ),
         )
 
     def _historical_same_window_volumes(
