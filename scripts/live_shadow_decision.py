@@ -1,9 +1,17 @@
 from __future__ import annotations
 
+from dataclasses import dataclass
 from datetime import date
 
 from config.home_list import HOME_LIST
+from config.settings import EMAIL_TO
 from decision.decision_engine import DecisionEngine
+from decision.models import DecisionStatus
+from notifications.email_sender import EmailSender
+from notifications.models import (
+    EmailMessage,
+    NotificationType,
+)
 from scanner.live_context_builder import (
     LiveMarketContextBuilder,
 )
@@ -14,7 +22,95 @@ from scheduler.signal_guard import (
 from signals.signal_builder import SignalBuilder
 
 
-def main() -> None:
+@dataclass(frozen=True)
+class ShadowDecisionSnapshot:
+    trading_date: date
+    ticker: str
+    decision_status: DecisionStatus
+    signal_status: DecisionStatus
+    score: float
+    reason: str
+    active_count: int
+    blocked_count: int
+
+
+def _send_shadow_email(
+    snapshot: ShadowDecisionSnapshot,
+) -> None:
+    subject = (
+        "IDB PRIME | SHADOW FINAL DECISION | "
+        f"{snapshot.ticker}"
+    )
+
+    body = (
+        "IDB PRIME - SHADOW MODE\n\n"
+        "THIS IS A SYSTEM VALIDATION MESSAGE.\n"
+        "NO TRADE WAS EXECUTED.\n\n"
+        f"Trading date: {snapshot.trading_date}\n"
+        f"Ticker: {snapshot.ticker}\n"
+        f"Decision: "
+        f"{snapshot.decision_status.value.upper()}\n"
+        f"Shadow signal: "
+        f"{snapshot.signal_status.value.upper()}\n"
+        f"Score: {snapshot.score:.2f}\n\n"
+        "Entry: N/A - SHADOW MODE\n"
+        "Stop: N/A - SHADOW MODE\n"
+        "TP1: N/A - SHADOW MODE\n"
+        "TP2: N/A - SHADOW MODE\n\n"
+        f"Reason:\n{snapshot.reason}\n\n"
+        "Coverage:\n"
+        f"Active: {snapshot.active_count}\n"
+        f"Blocked: {snapshot.blocked_count}\n"
+        f"Accounted for: "
+        f"{snapshot.active_count + snapshot.blocked_count}"
+        f"/{len(HOME_LIST)}\n"
+    )
+
+    message = EmailMessage(
+        subject=subject,
+        body_text=body,
+        recipients=EMAIL_TO,
+    )
+
+    result = EmailSender().send(
+        notification_type=(
+            NotificationType.LEADING_CANDIDATE
+        ),
+        message=message,
+    )
+
+    print()
+    print(
+        "================ SHADOW EMAIL ================"
+    )
+    print(
+        "STATUS:",
+        result.status.value,
+    )
+    print(
+        "SUBJECT:",
+        result.subject,
+    )
+    print(
+        "RECIPIENTS:",
+        result.recipients,
+    )
+    print(
+        "ATTEMPTS:",
+        result.attempts_count,
+    )
+
+    if result.error_message:
+        print(
+            "ERROR:",
+            result.error_message,
+        )
+
+
+def run_shadow_decision(
+    *,
+    send_email: bool = False,
+) -> ShadowDecisionSnapshot | None:
     trading_date = date.today()
     timeframe_minutes = 1
 
@@ -76,14 +172,12 @@ def main() -> None:
         print(
             "SHADOW DECISION: NO TRADE"
         )
-        return
+        return None
 
     scanner.home_list = active_tickers
 
     scan_results = scanner.scan_home_list(
-        timeframe_minutes=(
-            timeframe_minutes
-        ),
+        timeframe_minutes=timeframe_minutes,
         start_date=trading_date,
         end_date=trading_date,
         contexts=contexts,
@@ -127,60 +221,77 @@ def main() -> None:
         decision.reason,
     )
 
-    if signal is None:
+    if (
+        signal is None
+        or decision.top_candidate is None
+    ):
         print(
             "SIGNAL: NONE"
         )
-    else:
-        guard_result = guard.check(
-            ticker=signal.ticker,
-            status=signal.status.value,
-            entry_price=signal.entry_price,
-            stop_price=signal.stop_price,
-            tp1_price=signal.tp1_price,
-            tp2_price=signal.tp2_price,
-        )
+        return None
 
-        print()
-        print(
-            "================ SHADOW SIGNAL ================"
-        )
-        print(
-            "TICKER:",
-            signal.ticker,
-        )
-        print(
-            "STATUS:",
-            signal.status.value,
-        )
-        print(
-            "SCORE:",
-            signal.score,
-        )
-        print(
-            "ENTRY:",
-            signal.entry_price,
-        )
-        print(
-            "STOP:",
-            signal.stop_price,
-        )
-        print(
-            "TP1:",
-            signal.tp1_price,
-        )
-        print(
-            "TP2:",
-            signal.tp2_price,
-        )
-        print(
-            "GUARD_ALLOWED:",
-            guard_result.allowed,
-        )
-        print(
-            "GUARD_REASON:",
-            guard_result.reason,
-        )
+    guard_result = guard.check(
+        ticker=signal.ticker,
+        status=signal.status.value,
+        entry_price=signal.entry_price,
+        stop_price=signal.stop_price,
+        tp1_price=signal.tp1_price,
+        tp2_price=signal.tp2_price,
+    )
+
+    print()
+    print(
+        "================ SHADOW SIGNAL ================"
+    )
+    print(
+        "TICKER:",
+        signal.ticker,
+    )
+    print(
+        "STATUS:",
+        signal.status.value,
+    )
+    print(
+        "SCORE:",
+        signal.score,
+    )
+    print(
+        "ENTRY:",
+        signal.entry_price,
+    )
+    print(
+        "STOP:",
+        signal.stop_price,
+    )
+    print(
+        "TP1:",
+        signal.tp1_price,
+    )
+    print(
+        "TP2:",
+        signal.tp2_price,
+    )
+    print(
+        "GUARD_ALLOWED:",
+        guard_result.allowed,
+    )
+    print(
+        "GUARD_REASON:",
+        guard_result.reason,
+    )
+
+    snapshot = ShadowDecisionSnapshot(
+        trading_date=trading_date,
+        ticker=decision.top_candidate.ticker,
+        decision_status=(
+            decision.decision_status
+        ),
+        signal_status=signal.status,
+        score=decision.top_candidate.score,
+        reason=decision.reason,
+        active_count=len(active_tickers),
+        blocked_count=len(blocked_tickers),
+    )
 
     print()
     print(
@@ -203,7 +314,12 @@ def main() -> None:
         "SIDE_EFFECTS:"
     )
     print(
-        "EMAIL: DISABLED"
+        "EMAIL:",
+        (
+            "SHADOW FINAL ONLY"
+            if send_email
+            else "DISABLED"
+        ),
     )
     print(
         "RISK EXECUTION: DISABLED"
@@ -215,9 +331,22 @@ def main() -> None:
         "AUDIT FILE WRITE: DISABLED"
     )
 
+    if send_email:
+        _send_shadow_email(
+            snapshot
+        )
+
     print()
     print(
         "LIVE SHADOW DECISION: COMPLETED"
+    )
+
+    return snapshot
+
+
+def main() -> None:
+    run_shadow_decision(
+        send_email=False,
     )
 
 

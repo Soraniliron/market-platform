@@ -1,0 +1,22 @@
+SCHEDULE = (
+    (
+        "16:25",
+        "INITIAL_LIVE_VALIDATION",
+        run_live_validation,
+    ),
+    (
+        "16:30",
+        "OPEN_MARKET_VALIDATION",
+        run_live_validation,
+    ),
+    (
+        "16:45",
+        "TOP_3_SHADOW_VALIDATION",
+        run_shadow_decision,
+    ),
+    (
+        "17:00",
+        "FINAL_SHADOW_DECISION",
+        run_shadow_decision,
+    ),
+)
